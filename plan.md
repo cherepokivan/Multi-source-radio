@@ -79,11 +79,25 @@
 
 ## Результат RTP/PCM bridge spike
 
-Реестр npm на момент проверки публикует `werift@0.29.1` и указывает `node >=22`; зависимость в `services/audio` закреплена на этой версии [9]. Опубликованные типы и исходник `MediaStreamTrack` подтверждают `onReceiveRtp` с `RtpPacket` и `writeRtp()` для локального media track [10] [11]. На этой границе реализован bridge: отдельный Opus decoder на источник, сборка variable-size decoded PCM в 20-мс кадры, общий stereo PCM mixer и новый Opus RTP payload на выход; у каждого output track применяется его согласованный payload type. Восемь unit-тестов используют in-memory track objects и проверяют scheduler start/stop, задержанный тик без catch-up burst и обработку scheduler-ошибок; отдельный loopback-тест устанавливает четыре локальных `RTCPeerConnection` и проверяет несколько последовательных RTP-пакетов через ICE/DTLS/SRTP от source peer через server mixer к listener peer.
+Реестр npm на момент проверки публикует `werift@0.29.1` и указывает `node >=22`; зависимость в `services/audio` закреплена на этой версии [9]. Опубликованные типы и исходник `MediaStreamTrack` подтверждают `onReceiveRtp` с `RtpPacket` и `writeRtp()` для локального media track [10] [11]. На этой границе реализован bridge: отдельный Opus decoder на источник, сборка PCM-пакетов переменной длительности в 20-мс кадры, общий stereo PCM mixer и новый Opus RTP payload на выход; у каждого output track применяется его согласованный payload type. Девять unit-тестов используют in-memory track objects и покрывают микширование, payload types, RTP reorder/PLC, scheduler lifecycle и ошибки; отдельный loopback-тест устанавливает четыре локальных `RTCPeerConnection` и проверяет несколько последовательных RTP-пакетов через ICE/DTLS/SRTP от source peer через server mixer к listener peer.
 
-Это только медиапайплайн spike, не готовый аудиосервер. Loopback выполнен на одном Node/Linux хосте с локальными ICE-путями; он не проверяет браузер, внешний NAT/TURN, публичную доступность или подключение реального Android-клиента. Scheduler выдаёт кадры с 20-мс монотонным cadence, останавливается через `stop()` и не пытается отправлять catch-up bursts; входное RTP jitter/reorder queue, sequence/timestamp accounting, явный PLC на потерянных пакетах, сверка timestamp-ов с длительностью Opus-кадра и интеграция signaling/ICE/TURN в backend остаются открытыми. Bridge и `werift` пока не запускались на Android ARM64/Termux.
+Это только медиапайплайн spike, не готовый аудиосервер. Loopback выполнен на одном Node/Linux хосте с локальными ICE-путями; он не проверяет браузер, внешний NAT/TURN, публичную доступность или подключение реального Android-клиента. Scheduler выдаёт кадры с 20-мс монотонным cadence, останавливается через `stop()` и не пытается отправлять catch-up bursts. WebRTC signalling/ICE/TURN и запуск bridge/`werift` на Android ARM64/Termux остаются открытыми.
 
 [9]: https://www.npmjs.com/package/werift/v/0.29.1 "werift 0.29.1 на npm"
 [10]: https://raw.githubusercontent.com/shinyoshiaki/werift-webrtc/develop/packages/webrtc/src/media/track.ts "Исходник werift MediaStreamTrack"
 [11]: https://raw.githubusercontent.com/shinyoshiaki/werift-webrtc/develop/packages/webrtc/src/media/rtpReceiver.ts "Исходник werift RTP receiver"
 [12]: https://raw.githubusercontent.com/shinyoshiaki/werift-webrtc/develop/packages/webrtc/src/media/codec.ts "Исходники codec helpers и default Opus codec werift"
+
+
+## RTP reorder и Opus PLC
+
+RFC 3550 описывает RTP sequence number, который увеличивается на каждый пакет и позволяет восстановить порядок при перестановке пакетов [13]. RFC 7587 устанавливает для Opus RTP timestamp clock 48 кГц в отсчётах на канал и длительности пакетов от 2,5 до 120 мс; поэтому фиксированная оценка потери как 20 мс неверна для всех пакетов [14]. `libopus-wasm@0.4.1` поддерживает PLC-декодирование с явным frame size; Opus допускает размеры PLC от 2,5 до 120 мс [15] [16] [17] [18].
+
+Bridge использует ограниченную per-source очередь перестановки RTP-пакетов: стартовая выдача после двух пакетов либо по истечении 40 мс, сравнение 16-битных sequence numbers с учётом wraparound, подавление дублей и опоздавших пакетов, максимум 128 пакетов в очереди. Разрыв больше четырёх sequence numbers объявляется сразу; меньший разрыв ждёт до 40 мс. Пакеты декодируются по порядку. Для PLC используются RTP timestamp delta в шкале 48 кГц и длительность предыдущего декодированного пакета; синтез ограничен 500 мс на один разрыв и дробится на вызовы до 120 мс. Это фиксированная bounded-recovery политика, а не полный адаптивный jitter buffer. Тесты покрывают пакеты и PLC 10/40 мс, reorder, sequence wrap, дубликаты, поздние пакеты, ожидание/немедленное объявление потери и ограничение очереди. In-band Opus FEC, адаптивная оценка задержки, RTCP feedback, interop через браузер/внешнюю сеть и запуск на Android/Termux ARM64 пока не реализованы или не проверены.
+
+[13]: https://www.rfc-editor.org/rfc/rfc3550.html "RFC 3550: RTP: A Transport Protocol for Real-Time Applications"
+[14]: https://www.rfc-editor.org/rfc/rfc7587.html "RFC 7587: RTP Payload Format for the Opus Speech and Audio Codec"
+[15]: https://libopus-wasm.dev/packet-loss.html "libopus-wasm packet-loss concealment and FEC"
+[16]: https://libopus-wasm.dev/api-reference.html "libopus-wasm API reference"
+[17]: https://libopus-wasm.dev/packet-info.html "libopus-wasm packet information"
+[18]: https://www.opus-codec.org/docs/opus_api-1.6/group__opus__decoder.html "Opus decoder API reference"

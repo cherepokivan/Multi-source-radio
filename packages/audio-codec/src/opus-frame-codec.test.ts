@@ -40,12 +40,25 @@ describe("OpusFrameCodec", () => {
     }
   });
 
+  it("encodes and decodes a 10 ms packet with an explicit frame size", async () => {
+    const codec = await OpusFrameCodec.create({ sampleRate: 48_000, channels: 1 });
+    try {
+      const input = makeTone(480, codec.sampleRate, codec.channels);
+      const packet = codec.encodeFloat32(input, 480);
+      expect(codec.decodeFloat(packet)).toHaveLength(480);
+    } finally {
+      codec.free();
+    }
+  });
+
   it("conceals a missing packet without requiring an empty payload", async () => {
     const codec = await OpusFrameCodec.create({ sampleRate: 48_000, channels: 1 });
     try {
       const input = makeTone(codec.frameSize, codec.sampleRate, codec.channels);
       codec.decodeFloat(codec.encodeFloat32(input));
       expect(codec.concealLostPacket()).toHaveLength(codec.frameSize);
+      expect(codec.concealLostPacket(480)).toHaveLength(480);
+      expect(codec.concealLostPacket(1_920)).toHaveLength(1_920);
     } finally {
       codec.free();
     }

@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { OpusFrameCodec, type OpusChannels } from "@multi-source-radio/audio-codec";
 import { PcmAudioMixer } from "@multi-source-radio/audio-core";
+import { RtpJitterBuffer, type RtpJitterBufferOptions } from "./rtp-jitter-buffer";
 import {
   MediaStreamTrack,
   RTCRtpCodecParameters,
@@ -13,6 +14,9 @@ import {
 const OPUS_SAMPLE_RATE = 48_000;
 const FRAME_DURATION_MS = 20;
 const SAMPLES_PER_CHANNEL = (OPUS_SAMPLE_RATE * FRAME_DURATION_MS) / 1000;
+const OPUS_TIMESTAMP_GRANULARITY = 120;
+const MAX_PLC_SAMPLES_PER_CALL = OPUS_SAMPLE_RATE * 120 / 1000;
+const MAX_PLC_SAMPLES_PER_PACKET_GAP = OPUS_SAMPLE_RATE / 2;
 
 export interface OpusRtpMixerOptions {
   /** Called when a received RTP packet cannot be decoded. */
@@ -21,6 +25,8 @@ export interface OpusRtpMixerOptions {
   onOutputError?: (error: unknown) => void;
   /** Called after the frame scheduler stops because a mix/encode step failed. */
   onSchedulerError?: (error: unknown) => void;
+  /** Bounded RTP reorder buffer settings; defaults to a 2-packet startup and 40 ms wait. */
+  jitterBuffer?: RtpJitterBufferOptions;
 }
 
 export interface OpusRtpMixerStats {
@@ -31,6 +37,17 @@ export interface OpusRtpMixerStats {
   schedulerRunning: boolean;
   schedulerErrors: number;
   lastSchedulerError?: string;
+  jitter: {
+    bufferedPackets: number;
+    reorderedPackets: number;
+    duplicatePackets: number;
+    latePackets: number;
+    lostPackets: number;
+    overflowPackets: number;
+    concealedSamples: number;
+    timestampGaps: number;
+    timestampRegressions: number;
+  };
   mixer: ReturnType<PcmAudioMixer["getStats"]>;
 }
 
@@ -39,6 +56,12 @@ interface InputSource {
   payloadType?: number;
   codec: OpusFrameCodec;
   assembler: PcmFrameAssembler;
+  jitterBuffer: RtpJitterBuffer;
+  expectedTimestamp?: number;
+  lastPacketDurationSamples: number;
+  concealedSamples: number;
+  timestampGaps: number;
+  timestampRegressions: number;
   unsubscribeTrack?: () => void;
 }
 
@@ -59,6 +82,7 @@ export class OpusRtpMixer {
   private readonly onInputError?: OpusRtpMixerOptions["onInputError"];
   private readonly onOutputError?: OpusRtpMixerOptions["onOutputError"];
   private readonly onSchedulerError?: OpusRtpMixerOptions["onSchedulerError"];
+  private readonly jitterBufferOptions: RtpJitterBufferOptions;
   private sequenceNumber = randomInt(0, 0x1_0000);
   private timestamp = randomInt(0, 0x1_0000_0000);
   private readonly ssrc = randomInt(1, 0x1_0000_0000);
@@ -75,6 +99,7 @@ export class OpusRtpMixer {
     this.onInputError = options.onInputError;
     this.onOutputError = options.onOutputError;
     this.onSchedulerError = options.onSchedulerError;
+    this.jitterBufferOptions = options.jitterBuffer ?? {};
   }
 
   static async create(options: OpusRtpMixerOptions = {}): Promise<OpusRtpMixer> {
@@ -111,6 +136,11 @@ export class OpusRtpMixer {
         ...(options.payloadType === undefined ? {} : { payloadType: options.payloadType }),
         codec,
         assembler,
+        jitterBuffer: new RtpJitterBuffer(this.jitterBufferOptions),
+        lastPacketDurationSamples: SAMPLES_PER_CHANNEL,
+        concealedSamples: 0,
+        timestampGaps: 0,
+        timestampRegressions: 0,
       });
     } catch (error) {
       codec.free();
@@ -164,7 +194,7 @@ export class OpusRtpMixer {
     return () => this.removeInputSource(sourceId);
   }
 
-  /** Decode one received Opus RTP payload and enqueue complete 20 ms PCM frames. */
+  /** Buffer one received Opus RTP packet for sequence ordering and bounded playout. */
   pushInputRtpPacket(sourceId: string, packet: RtpPacket): boolean {
     this.assertOpen();
     const source = this.requireSource(sourceId);
@@ -174,13 +204,7 @@ export class OpusRtpMixer {
     if (packet.payload.byteLength === 0) {
       throw new RangeError("Opus RTP payload must not be empty");
     }
-
-    const decoded = source.codec.decodeFloat(packet.payload);
-    if (decoded.length % source.channels !== 0) {
-      throw new RangeError("Decoded Opus frame is not aligned to the negotiated channel count");
-    }
-    source.assembler.push(decoded);
-    return true;
+    return source.jitterBuffer.push(packet) === "accepted";
   }
 
   /**
@@ -217,6 +241,7 @@ export class OpusRtpMixer {
   /** Mix and encode one frame, then write it to each attached local track. */
   mixNextRtpPacket(): RtpPacket {
     this.assertOpen();
+    this.drainInputBuffers();
     const pcm = this.mixer.mixNextFrame();
     const encoded = this.outputCodec.encodeFloat32(pcm);
     const firstOutput = this.outputTracks.values().next().value;
@@ -307,6 +332,29 @@ export class OpusRtpMixer {
   }
 
   getStats(): OpusRtpMixerStats {
+    const jitter = {
+      bufferedPackets: 0,
+      reorderedPackets: 0,
+      duplicatePackets: 0,
+      latePackets: 0,
+      lostPackets: 0,
+      overflowPackets: 0,
+      concealedSamples: 0,
+      timestampGaps: 0,
+      timestampRegressions: 0,
+    };
+    for (const source of this.inputSources.values()) {
+      const sourceStats = source.jitterBuffer.getStats();
+      jitter.bufferedPackets += sourceStats.bufferedPackets;
+      jitter.reorderedPackets += sourceStats.reorderedPackets;
+      jitter.duplicatePackets += sourceStats.duplicatePackets;
+      jitter.latePackets += sourceStats.latePackets;
+      jitter.lostPackets += sourceStats.lostPackets;
+      jitter.overflowPackets += sourceStats.overflowPackets;
+      jitter.concealedSamples += source.concealedSamples;
+      jitter.timestampGaps += source.timestampGaps;
+      jitter.timestampRegressions += source.timestampRegressions;
+    }
     return {
       inputSources: this.inputSources.size,
       outputTracks: this.outputTracks.size,
@@ -315,8 +363,71 @@ export class OpusRtpMixer {
       schedulerRunning: this.schedulerRunning,
       schedulerErrors: this.schedulerErrors,
       ...(this.lastSchedulerError === undefined ? {} : { lastSchedulerError: this.lastSchedulerError }),
+      jitter,
       mixer: this.mixer.getStats(),
     };
+  }
+
+  private drainInputBuffers(now = performance.now()): void {
+    for (const [sourceId, source] of this.inputSources) {
+      for (const ordered of source.jitterBuffer.drain(now)) {
+        try {
+          this.decodeOrderedPacket(source, ordered.packet, ordered.missingPackets);
+        } catch (error) {
+          this.decodeErrors += 1;
+          this.onInputError?.(sourceId, error);
+        }
+      }
+    }
+  }
+
+  private decodeOrderedPacket(source: InputSource, packet: RtpPacket, missingPackets: number): void {
+    const packetTimestamp = packet.header.timestamp >>> 0;
+    let samplesToConceal = 0;
+    if (source.expectedTimestamp !== undefined) {
+      const timestampGap = (packetTimestamp - source.expectedTimestamp) >>> 0;
+      if (timestampGap >= 0x8000_0000) {
+        source.timestampRegressions += 1;
+      } else if (timestampGap > 0) {
+        source.timestampGaps += 1;
+        samplesToConceal = timestampGap % OPUS_TIMESTAMP_GRANULARITY === 0
+          ? timestampGap
+          : source.lastPacketDurationSamples * missingPackets;
+      } else if (missingPackets > 0) {
+        source.timestampGaps += 1;
+        samplesToConceal = source.lastPacketDurationSamples * missingPackets;
+      }
+    }
+
+    if (samplesToConceal > 0) {
+      this.concealGap(source, samplesToConceal);
+    }
+    // Anchor even a malformed packet's start time so the next packet can
+    // conceal its duration rather than repeating the same gap.
+    source.expectedTimestamp = packetTimestamp;
+    const decoded = source.codec.decodeFloat(packet.payload);
+    if (decoded.length % source.channels !== 0) {
+      throw new RangeError("Decoded Opus frame is not aligned to the negotiated channel count");
+    }
+    source.assembler.push(decoded);
+    source.lastPacketDurationSamples = decoded.length / source.channels;
+    source.expectedTimestamp = (packetTimestamp + source.lastPacketDurationSamples) >>> 0;
+  }
+
+  private concealGap(source: InputSource, requestedSamples: number): void {
+    const cappedSamples = Math.min(requestedSamples, MAX_PLC_SAMPLES_PER_PACKET_GAP);
+    let remainingSamples = cappedSamples - (cappedSamples % OPUS_TIMESTAMP_GRANULARITY);
+    while (remainingSamples > 0) {
+      const frameSize = Math.min(remainingSamples, MAX_PLC_SAMPLES_PER_CALL);
+      const concealed = source.codec.concealLostPacket(frameSize);
+      if (concealed.length % source.channels !== 0) {
+        throw new RangeError("Concealed Opus frame is not aligned to the negotiated channel count");
+      }
+      source.assembler.push(concealed);
+      const concealedSamples = concealed.length / source.channels;
+      source.concealedSamples += concealedSamples;
+      remainingSamples -= concealedSamples;
+    }
   }
 
   close(): void {

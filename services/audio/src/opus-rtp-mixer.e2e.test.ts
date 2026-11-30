@@ -120,7 +120,6 @@ describe("OpusRtpMixer real WebRTC loopback", () => {
         sendSourceFrame();
         sourceTimer = setInterval(sendSourceFrame, 20);
 
-        await waitUntil(() => bridge.getStats().mixer.queuedFrames > 0, "a decoded frame in the server mixer");
         bridge.start();
         await waitUntil(() => receivedPackets.length >= 5, "five listener RTP packets");
         bridge.stop();

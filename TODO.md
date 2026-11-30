@@ -6,7 +6,7 @@
 
 - [x] Создать архитектурный план, в котором Android, браузер, внешние источники и сервер используют совместимые протоколы.
 - [x] Учитывать требование не использовать Vercel Serverless Functions как постоянно работающий аудиосервер.
-- [x] Добавлен `packages/audio-codec`: raw Opus encode/decode на WASM без native build step; 5 unit-тестов проходят на Node.js 22/Linux. Это проверка пакета и API, а не подтверждение Android/Termux или полного WebRTC-тракта.
+- [x] Добавлен `packages/audio-codec`: raw Opus encode/decode на WASM без native build step; 6 unit-тестов проходят на Node.js 22/Linux, включая variable-duration encode и явный PLC frame size. Это проверка пакета и API, а не подтверждение Android/Termux или полного WebRTC-тракта.
 - [ ] До выбора медиасервера проверить его совместимость с Termux ARM64 на реальном запуске; не выбирать тяжёлую архитектуру, если её нельзя запустить на Android.
 - [ ] Один backend и протоколы должны запускаться как в актуальном Termux на Android ARM64, так и на обычном Linux/VPS; Android и веб-клиенты одинаково работают с обоими вариантами.
 - [ ] Продумать сетевой доступ по локальному IP/Wi-Fi/интернету/туннелю с STUN/TURN при необходимости; не предполагать публичный IP у домашнего или мобильного подключения.
@@ -15,10 +15,11 @@
 ## 2. Центральный сервер, каналы и серверный микшер — `[~]`
 
 - [x] Реализован независимый PCM mixer core в `packages/audio-core`: очереди источников, отдельные gain/mute, mono/stereo и sample-rate conversion, ограничение очередей, суммирование, peak limiter и счётчики underrun/clip; 9 unit-тестов проходят. Это пока не сетевой аудиосервер и не подтверждение Termux media path.
-- [x] Добавлен экспериментальный RTP↔PCM bridge в `services/audio`: `werift` audio track → raw Opus decoder → fixed 20 ms PCM frames → общий mixer → Opus encoder → RTP для каждого локального output track. Восемь unit-тестов на in-memory `MediaStreamTrack` проверяют два одновременных входа, общий выход, codec round-trip, payload types слушателей, scheduler lifecycle, задержанный тик без catch-up burst и обработку scheduler-ошибок.
+- [x] Добавлен экспериментальный RTP↔PCM bridge в `services/audio`: `werift` audio track → per-source RTP jitter/reorder buffer → Opus decoder → 20 ms PCM frames → общий mixer → Opus encoder → RTP для каждого output track. Девять unit-тестов на in-memory `MediaStreamTrack` покрывают mix, codec round-trip, payload types, scheduler lifecycle и ошибки.
+- [x] Добавлены семь детерминированных тестов `RtpJitterBuffer` для startup priming, reorder, bounded/immediate loss declaration, sequence wrap, дублей, поздних пакетов и жёсткого лимита очереди. Отдельный bridge-тест проверяет timestamp-gap PLC, а codec и bridge-тесты — переменные Opus frame sizes и PLC 10/40 ms; PLC ограничен 500 ms на один разрыв.
 - [x] Проверен локальный loopback «source → server mixer → listener» через четыре согласованные `RTCPeerConnection` и реальные ICE/DTLS/SRTP media connections на Node/Linux; source непрерывно отправляет кадры, а `start()` выдаёт несколько последовательных mix RTP-пакетов listener-у.
 - [ ] Повторить interoperability-тест с браузером и с клиентами через внешнюю сеть/NAT; локальный loopback не проверяет TURN, потери сети или повторное подключение.
-- [ ] Добавить/оценить jitter и reorder buffering, входной RTP timestamp/sequence accounting, loss concealment и поведение при переменных длительностях Opus; текущий bridge эти транспортные случаи не решает.
+- [ ] Добавить Opus in-band FEC и адаптивную оценку jitter delay; текущий фиксированный буфер не использует RTCP jitter feedback и ещё требует внешнего interop-тестирования.
 - [ ] Сервер принимает несколько независимых аудиоисточников одновременно и объединяет их настоящим суммированием в общий аудиоканал; не использовать последовательное воспроизведение и не смешивать звук только в браузере.
 - [ ] Для каждого источника поддерживаются уникальный ID, название, тип/устройство, токен подключения, канал, статус/индикатор активности, индивидуальная громкость, mute/отключение и независимое управление.
 - [ ] Микшер предоставляет индивидуальное усиление/громкость, защиту от клиппинга, контроль пиков, одновременное воспроизведение нескольких звуков, обработку разных частот дискретизации/форматов, синхронизацию пакетов, потери пакетов и отключений, минимальную задержку.

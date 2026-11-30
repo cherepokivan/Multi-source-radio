@@ -24,10 +24,10 @@ function makeTrack(options: { payloadType: number; channels?: 1 | 2; remote?: bo
   });
 }
 
-function makeTonePacket(payloadType = 111): Promise<RtpPacket> {
+function makeTonePacket(payloadType = 111, sequenceNumber = 1, timestamp = 0, frameSize = 960): Promise<RtpPacket> {
   return OpusFrameCodec.create({ sampleRate: 48_000, channels: 1 }).then((codec) => {
     resources.push(() => codec.free());
-    const pcm = new Float32Array(960);
+    const pcm = new Float32Array(frameSize);
     for (let index = 0; index < pcm.length; index += 1) {
       pcm[index] = 0.3 * Math.sin((2 * Math.PI * 440 * index) / 48_000);
     }
@@ -35,11 +35,11 @@ function makeTonePacket(payloadType = 111): Promise<RtpPacket> {
       new RtpHeader({
         version: 2,
         payloadType,
-        sequenceNumber: 1,
-        timestamp: 0,
+        sequenceNumber,
+        timestamp,
         ssrc: 22,
       }),
-      Buffer.from(codec.encodeFloat32(pcm)),
+      Buffer.from(codec.encodeFloat32(pcm, frameSize)),
     );
   });
 }
@@ -66,6 +66,7 @@ describe("OpusRtpMixer", () => {
     await bridge.attachInputTrack("phone-mic", incoming);
     bridge.attachOutputTrack(outgoing, 103);
     incoming.applyIncomingRtp(await makeTonePacket(111));
+    incoming.applyIncomingRtp(await makeTonePacket(111, 2, 960));
 
     const mixedPacket = bridge.mixNextRtpPacket();
 
@@ -75,7 +76,7 @@ describe("OpusRtpMixer", () => {
     expect(outputPackets[0]!.header.payloadType).toBe(103);
     expect(outputPackets[0]!.header.ssrc).toBe(mixedPacket.header.ssrc);
     expect(bridge.getStats().inputSources).toBe(1);
-    expect(bridge.getStats().mixer.queuedFrames).toBe(0);
+    expect(bridge.getStats().mixer.queuedFrames).toBe(1);
 
     const decoder = await OpusFrameCodec.create({ sampleRate: 48_000, channels: 2 });
     resources.push(() => decoder.free());
@@ -100,15 +101,51 @@ describe("OpusRtpMixer", () => {
     await bridge.attachInputTrack("soundboard-b", secondInput);
     bridge.attachOutputTrack(output, 109);
     firstInput.applyIncomingRtp(await makeTonePacket(111));
+    firstInput.applyIncomingRtp(await makeTonePacket(111, 2, 960));
     secondInput.applyIncomingRtp(await makeTonePacket(112));
+    secondInput.applyIncomingRtp(await makeTonePacket(112, 2, 960));
 
     expect(bridge.getStats().inputSources).toBe(2);
-    expect(bridge.getStats().mixer.queuedFrames).toBe(2);
+    expect(bridge.getStats().jitter.bufferedPackets).toBe(4);
     bridge.mixNextRtpPacket();
 
     expect(outputPackets).toHaveLength(1);
     expect(outputPackets[0]!.header.payloadType).toBe(109);
-    expect(bridge.getStats().mixer.queuedFrames).toBe(0);
+    expect(bridge.getStats().mixer.queuedFrames).toBe(2);
+  });
+
+  it("reorders RTP, conceals timestamp gaps, and counts duplicate and late packets", async () => {
+    const bridge = await OpusRtpMixer.create({ jitterBuffer: { maxDelayMs: 0 } });
+    resources.push(() => bridge.close());
+    const incoming = makeTrack({ payloadType: 111, remote: true });
+    await bridge.attachInputTrack("voice", incoming);
+
+    const second = await makeTonePacket(111, 2, 480, 1_920);
+    const first = await makeTonePacket(111, 1, 0, 480);
+    incoming.applyIncomingRtp(second);
+    incoming.applyIncomingRtp(first);
+    bridge.mixNextRtpPacket();
+
+    expect(bridge.getStats().jitter.reorderedPackets).toBe(1);
+    expect(bridge.getStats().jitter.lostPackets).toBe(0);
+
+    const fourth = await makeTonePacket(111, 4, 2_880, 480);
+    incoming.applyIncomingRtp(fourth);
+    bridge.mixNextRtpPacket();
+    expect(bridge.getStats().jitter.lostPackets).toBe(1);
+    expect(bridge.getStats().jitter.concealedSamples).toBe(480);
+
+    incoming.applyIncomingRtp(fourth.clone());
+    incoming.applyIncomingRtp(await makeTonePacket(111, 3, 1_920));
+    bridge.mixNextRtpPacket();
+    expect(bridge.getStats().jitter.duplicatePackets).toBe(1);
+    expect(bridge.getStats().jitter.latePackets).toBe(1);
+
+    incoming.applyIncomingRtp(await makeTonePacket(111, 5, 3_840));
+    bridge.mixNextRtpPacket();
+    expect(bridge.getStats().jitter.lostPackets).toBe(1);
+    expect(bridge.getStats().jitter.timestampGaps).toBe(2);
+    expect(bridge.getStats().jitter.concealedSamples).toBe(960);
   });
 
   it("ignores padding and RTP packets with a non-negotiated payload type", async () => {

@@ -46,9 +46,9 @@ export class OpusFrameCodec {
     }
   }
 
-  encodeFloat32(frame: Float32Array): Uint8Array {
+  encodeFloat32(frame: Float32Array, frameSize = this.frameSize): Uint8Array {
     this.assertOpen();
-    const expectedLength = this.frameSize * this.channels;
+    const expectedLength = frameSize * this.channels;
     if (frame.length !== expectedLength) {
       throw new RangeError(`Expected ${expectedLength} interleaved PCM samples, received ${frame.length}`);
     }
@@ -62,7 +62,7 @@ export class OpusFrameCodec {
       const limited = Math.max(-1, Math.min(1, sample));
       pcm[index] = Math.round(limited * 32_767);
     }
-    return this.encoder.encode(pcm);
+    return this.encoder.encode(pcm, { frameSize });
   }
 
   /** Decode one raw Opus packet to interleaved Float32 PCM. */
@@ -74,10 +74,10 @@ export class OpusFrameCodec {
     return this.decoder.decodeFloat(packet);
   }
 
-  /** Ask libopus to conceal one missing packet using this stream's history. */
-  concealLostPacket(): Float32Array {
+  /** Ask libopus to conceal one missing packet at the given samples per channel. */
+  concealLostPacket(frameSize = this.frameSize): Float32Array {
     this.assertOpen();
-    return this.decoder.decodeFloat(null);
+    return this.decoder.decodeFloat(null, { frameSize });
   }
 
   async resetDecoder(): Promise<void> {
