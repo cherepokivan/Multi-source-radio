@@ -178,4 +178,78 @@ describe("OpusRtpMixer", () => {
     expect(received).toEqual([97, 121]);
     expect(bridge.getStats().outputErrors).toBe(0);
   });
+
+  it("emits one RTP frame per 20 ms tick and stops without leaving a timer", async () => {
+    const bridge = await OpusRtpMixer.create();
+    resources.push(() => bridge.close());
+    const output = makeTrack({ payloadType: 109 });
+    const monitor = output.clone();
+    resources.push(() => monitor.stop());
+    const packets: RtpPacket[] = [];
+    const subscription = monitor.onReceiveRtp.subscribe((packet) => packets.push(packet));
+    resources.push(() => subscription.unSubscribe());
+    bridge.attachOutputTrack(output, 109);
+
+    bridge.start();
+    bridge.start();
+    await new Promise((resolve) => setTimeout(resolve, 125));
+    bridge.stop();
+    const stoppedAtCount = packets.length;
+    await new Promise((resolve) => setTimeout(resolve, 65));
+
+    expect(stoppedAtCount).toBeGreaterThanOrEqual(4);
+    expect(packets).toHaveLength(stoppedAtCount);
+    expect(bridge.getStats().schedulerRunning).toBe(false);
+    expect(bridge.getStats().schedulerErrors).toBe(0);
+    for (let index = 1; index < packets.length; index += 1) {
+      expect((packets[index]!.header.timestamp - packets[index - 1]!.header.timestamp) >>> 0).toBe(960);
+      expect((packets[index]!.header.sequenceNumber - packets[index - 1]!.header.sequenceNumber) & 0xffff).toBe(1);
+    }
+  });
+
+  it("stops and reports scheduler failures", async () => {
+    const onSchedulerError = vi.fn();
+    const bridge = await OpusRtpMixer.create({ onSchedulerError });
+    resources.push(() => bridge.close());
+    const failure = new Error("simulated mixer failure");
+    vi.spyOn(bridge, "mixNextRtpPacket").mockImplementation(() => {
+      throw failure;
+    });
+
+    bridge.start();
+    await vi.waitFor(() => expect(onSchedulerError).toHaveBeenCalledWith(failure));
+
+    expect(bridge.getStats()).toMatchObject({
+      schedulerRunning: false,
+      schedulerErrors: 1,
+      lastSchedulerError: "simulated mixer failure",
+    });
+    expect(onSchedulerError).toHaveBeenCalledOnce();
+  });
+
+  it("does not emit catch-up bursts after a late tick", async () => {
+    const bridge = await OpusRtpMixer.create();
+    resources.push(() => bridge.close());
+    const originalMix = bridge.mixNextRtpPacket.bind(bridge);
+    const emissionTimes: number[] = [];
+    let delayFirstTick = true;
+    vi.spyOn(bridge, "mixNextRtpPacket").mockImplementation(() => {
+      if (delayFirstTick) {
+        delayFirstTick = false;
+        const delayedUntil = Date.now() + 65;
+        while (Date.now() < delayedUntil) {
+          // Simulate a blocked event loop for one frame interval.
+        }
+      }
+      const packet = originalMix();
+      emissionTimes.push(Date.now());
+      return packet;
+    });
+
+    bridge.start();
+    await vi.waitFor(() => expect(emissionTimes.length).toBeGreaterThanOrEqual(2));
+    bridge.stop();
+
+    expect(emissionTimes[1]! - emissionTimes[0]!).toBeGreaterThanOrEqual(15);
+  });
 });

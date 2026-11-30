@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { OpusFrameCodec, type OpusChannels } from "@multi-source-radio/audio-codec";
 import { PcmAudioMixer } from "@multi-source-radio/audio-core";
 import {
@@ -18,6 +19,8 @@ export interface OpusRtpMixerOptions {
   onInputError?: (sourceId: string, error: unknown) => void;
   /** Called when one output track rejects a mixed packet. */
   onOutputError?: (error: unknown) => void;
+  /** Called after the frame scheduler stops because a mix/encode step failed. */
+  onSchedulerError?: (error: unknown) => void;
 }
 
 export interface OpusRtpMixerStats {
@@ -25,6 +28,9 @@ export interface OpusRtpMixerStats {
   outputTracks: number;
   decodeErrors: number;
   outputErrors: number;
+  schedulerRunning: boolean;
+  schedulerErrors: number;
+  lastSchedulerError?: string;
   mixer: ReturnType<PcmAudioMixer["getStats"]>;
 }
 
@@ -39,7 +45,7 @@ interface InputSource {
 /**
  * Connects negotiated Opus RTP tracks to the shared PCM mixer and publishes
  * each mixed 20 ms frame as a fresh Opus RTP packet. The caller owns WebRTC
- * negotiation and the real-time scheduler; call mixNextRtpPacket() every 20 ms.
+ * negotiation and starts/stops the real-time scheduler with start()/stop().
  */
 export class OpusRtpMixer {
   private readonly mixer = new PcmAudioMixer({
@@ -52,17 +58,23 @@ export class OpusRtpMixer {
   private readonly outputCodec: OpusFrameCodec;
   private readonly onInputError?: OpusRtpMixerOptions["onInputError"];
   private readonly onOutputError?: OpusRtpMixerOptions["onOutputError"];
+  private readonly onSchedulerError?: OpusRtpMixerOptions["onSchedulerError"];
   private sequenceNumber = randomInt(0, 0x1_0000);
   private timestamp = randomInt(0, 0x1_0000_0000);
   private readonly ssrc = randomInt(1, 0x1_0000_0000);
   private decodeErrors = 0;
   private outputErrors = 0;
+  private schedulerErrors = 0;
+  private schedulerRunning = false;
+  private schedulerTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastSchedulerError?: string;
   private closed = false;
 
   private constructor(codec: OpusFrameCodec, options: OpusRtpMixerOptions) {
     this.outputCodec = codec;
     this.onInputError = options.onInputError;
     this.onOutputError = options.onOutputError;
+    this.onSchedulerError = options.onSchedulerError;
   }
 
   static async create(options: OpusRtpMixerOptions = {}): Promise<OpusRtpMixer> {
@@ -237,6 +249,51 @@ export class OpusRtpMixer {
     return packet;
   }
 
+  /** Start emitting one mixed Opus RTP frame on a drift-aware 20 ms cadence. */
+  start(): void {
+    this.assertOpen();
+    if (this.schedulerRunning) {
+      return;
+    }
+    this.schedulerRunning = true;
+    let nextDeadline = performance.now() + FRAME_DURATION_MS;
+
+    const tick = () => {
+      this.schedulerTimer = undefined;
+      if (!this.schedulerRunning || this.closed) {
+        return;
+      }
+      try {
+        this.mixNextRtpPacket();
+      } catch (error) {
+        this.schedulerErrors += 1;
+        this.lastSchedulerError = error instanceof Error ? error.message : String(error);
+        this.stop();
+        this.onSchedulerError?.(error);
+        return;
+      }
+
+      const now = performance.now();
+      nextDeadline += FRAME_DURATION_MS;
+      // Do not send a burst of catch-up frames after a delayed tick.
+      if (nextDeadline <= now) {
+        nextDeadline = now + FRAME_DURATION_MS;
+      }
+      this.schedulerTimer = setTimeout(tick, Math.max(0, nextDeadline - performance.now()));
+    };
+
+    this.schedulerTimer = setTimeout(tick, FRAME_DURATION_MS);
+  }
+
+  /** Stop the scheduler; the bridge may be started again unless it was closed. */
+  stop(): void {
+    this.schedulerRunning = false;
+    if (this.schedulerTimer !== undefined) {
+      clearTimeout(this.schedulerTimer);
+      this.schedulerTimer = undefined;
+    }
+  }
+
   removeInputSource(sourceId: string): boolean {
     const source = this.inputSources.get(sourceId);
     if (source === undefined) {
@@ -255,6 +312,9 @@ export class OpusRtpMixer {
       outputTracks: this.outputTracks.size,
       decodeErrors: this.decodeErrors,
       outputErrors: this.outputErrors,
+      schedulerRunning: this.schedulerRunning,
+      schedulerErrors: this.schedulerErrors,
+      ...(this.lastSchedulerError === undefined ? {} : { lastSchedulerError: this.lastSchedulerError }),
       mixer: this.mixer.getStats(),
     };
   }
@@ -264,6 +324,7 @@ export class OpusRtpMixer {
       return;
     }
     this.closed = true;
+    this.stop();
     for (const sourceId of [...this.inputSources.keys()]) {
       this.removeInputSource(sourceId);
     }

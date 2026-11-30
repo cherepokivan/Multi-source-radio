@@ -30,7 +30,7 @@ async function waitUntil(predicate: () => boolean, label: string, maxWaitMs = 8_
 
 describe("OpusRtpMixer real WebRTC loopback", () => {
   it(
-    "carries source RTP through the server PCM mix to a separate listener peer",
+    "continuously carries source RTP through the server PCM mix to a separate listener peer",
     async () => {
       const sourcePeer = new RTCPeerConnection();
       const serverInPeer = new RTCPeerConnection();
@@ -42,6 +42,7 @@ describe("OpusRtpMixer real WebRTC loopback", () => {
       let detachInput: (() => void) | undefined;
       let detachOutput: (() => void) | undefined;
       let receiveUnsubscribe: (() => void) | undefined;
+      let sourceTimer: ReturnType<typeof setInterval> | undefined;
 
       try {
         const sourceTrack = new MediaStreamTrack({
@@ -74,15 +75,10 @@ describe("OpusRtpMixer real WebRTC loopback", () => {
         };
 
         const receivedPackets: RtpPacket[] = [];
-        let resolveOutput!: () => void;
-        const firstOutputPacket = new Promise<void>((resolve) => {
-          resolveOutput = resolve;
-        });
         listenerPeer.ontrack = (event) => {
           receivedTrack = event.track as MediaStreamTrack<"audio">;
           const subscription = receivedTrack.onReceiveRtp.subscribe((packet) => {
             receivedPackets.push(packet);
-            resolveOutput();
           });
           receiveUnsubscribe = subscription.unSubscribe;
         };
@@ -93,7 +89,7 @@ describe("OpusRtpMixer real WebRTC loopback", () => {
           () => [sourcePeer, serverInPeer, serverOutPeer, listenerPeer].every((peer) => peer.connectionState === "connected"),
           "all four ICE/DTLS peer connections",
         );
-        await Promise.all([inputBound]);
+        await inputBound;
 
         const pcm = new Float32Array(1_920);
         for (let index = 0; index < 960; index += 1) {
@@ -101,32 +97,49 @@ describe("OpusRtpMixer real WebRTC loopback", () => {
           pcm[index * 2] = sample;
           pcm[index * 2 + 1] = sample;
         }
-        const payload = sourceCodec.encodeFloat32(pcm);
-        sourceTrack.writeRtp(
-          new RtpPacket(
-            new RtpHeader({
-              version: 2,
-              marker: false,
-              payloadType: 111,
-              sequenceNumber: 1,
-              timestamp: 0,
-              ssrc: 1234,
-            }),
-            Buffer.from(payload),
-          ),
-        );
+        const payload = Buffer.from(sourceCodec.encodeFloat32(pcm));
+        let sequenceNumber = 1;
+        let timestamp = 0;
+        const sendSourceFrame = () => {
+          sourceTrack.writeRtp(
+            new RtpPacket(
+              new RtpHeader({
+                version: 2,
+                marker: false,
+                payloadType: 111,
+                sequenceNumber,
+                timestamp,
+                ssrc: 1234,
+              }),
+              Buffer.from(payload),
+            ),
+          );
+          sequenceNumber = (sequenceNumber + 1) & 0xffff;
+          timestamp = (timestamp + 960) >>> 0;
+        };
+        sendSourceFrame();
+        sourceTimer = setInterval(sendSourceFrame, 20);
 
         await waitUntil(() => bridge.getStats().mixer.queuedFrames > 0, "a decoded frame in the server mixer");
-        bridge.mixNextRtpPacket();
-        await Promise.race([
-          firstOutputPacket,
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for listener RTP")), 8_000)),
-        ]);
+        bridge.start();
+        await waitUntil(() => receivedPackets.length >= 5, "five listener RTP packets");
+        bridge.stop();
+        clearInterval(sourceTimer);
+        sourceTimer = undefined;
 
         expect(receivedTrack?.kind).toBe("audio");
-        expect(receivedPackets.length).toBeGreaterThan(0);
+        expect(receivedPackets.length).toBeGreaterThanOrEqual(5);
         expect(receivedPackets[0]!.payload.byteLength).toBeGreaterThan(0);
+        expect(bridge.getStats().schedulerRunning).toBe(false);
+        expect(bridge.getStats().schedulerErrors).toBe(0);
+        for (let index = 1; index < 5; index += 1) {
+          expect((receivedPackets[index]!.header.timestamp - receivedPackets[index - 1]!.header.timestamp) >>> 0).toBe(960);
+        }
       } finally {
+        if (sourceTimer !== undefined) {
+          clearInterval(sourceTimer);
+        }
+        bridge.stop();
         receiveUnsubscribe?.();
         detachInput?.();
         detachOutput?.();
@@ -142,4 +155,4 @@ describe("OpusRtpMixer real WebRTC loopback", () => {
     },
     timeoutMs,
   );
-  });
+});
