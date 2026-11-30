@@ -65,3 +65,14 @@
 [4]: https://docs.livekit.io/transport/self-hosting/local/ "Официальная инструкция LiveKit для локального запуска"
 [5]: https://github.com/shinyoshiaki/werift-webrtc "Официальный репозиторий werift WebRTC"
 [6]: https://developer.android.com/develop/background-work/services/foreground-services "Документация Android по foreground services"
+
+
+## Уточнение после проверки WebRTC/Opus-кандидатов
+
+`werift` публикует TypeScript WebRTC-стек для Node.js без native bindings и указывает Node.js 22+; его API предоставляет RTP-пакеты, но приложение всё ещё отвечает за собственную медиапайплайн-логику [5]. `libopus-wasm` документирует raw Opus encode/decode для Node.js и браузеров, 48 kHz stereo/20 ms по умолчанию и отсутствие native build step [7]. Поэтому выбранный для следующего spike кандидат — `werift` для WebRTC/RTP и отдельный `libopus-wasm` instance на каждый аудиоисточник, дальше общий PCM mixer и отдельный Opus encoder общего выхода. Это предварительная инженерная гипотеза, а не подтверждённый медиасервер. Нужно проверить WebRTC RTP payload ↔ raw Opus packet mapping, таймстемпы/sequence, variable packet durations, packet-loss concealment, обратное кодирование и Android/Termux ARM64. Пока это не пройдено, критерии совместимости Termux остаются открытыми.
+
+[7]: https://libopus-wasm.dev/quickstart.html "Документация libopus-wasm по encode/decode raw Opus frames"
+
+Исторический tutorial автора `werift` показывает ранее реализованный MCU-поток: получать Opus RTP payload, декодировать в PCM, смешивать, повторно кодировать и передавать RTP клиентам [8]. В этом tutorial использован `@discordjs/opus`, поэтому он подтверждает концептуальный маршрут, но не пригоден как Termux-зависимость без замены native codec; пример также опубликован для Node.js 14-era API и требует адаптации под текущий `werift` 0.29.x [8].
+
+[8]: https://zenn.dev/shinyoshiaki/articles/webrtc-mcu-example?locale=en "Исторический MCU пример от автора werift"
