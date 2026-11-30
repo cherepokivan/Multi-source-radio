@@ -1,0 +1,19 @@
+{
+  "name": "@multi-source-radio/audio-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:e2e": "vitest run src/opus-rtp-mixer.e2e.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@multi-source-radio/audio-codec": "workspace:*",
+    "@multi-source-radio/audio-core": "workspace:*",
+    "werift": "0.29.1"
+  }
+}

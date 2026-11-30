@@ -76,3 +76,14 @@
 Исторический tutorial автора `werift` показывает ранее реализованный MCU-поток: получать Opus RTP payload, декодировать в PCM, смешивать, повторно кодировать и передавать RTP клиентам [8]. В этом tutorial использован `@discordjs/opus`, поэтому он подтверждает концептуальный маршрут, но не пригоден как Termux-зависимость без замены native codec; пример также опубликован для Node.js 14-era API и требует адаптации под текущий `werift` 0.29.x [8].
 
 [8]: https://zenn.dev/shinyoshiaki/articles/webrtc-mcu-example?locale=en "Исторический MCU пример от автора werift"
+
+## Результат RTP/PCM bridge spike
+
+Реестр npm на момент проверки публикует `werift@0.29.1` и указывает `node >=22`; зависимость в `services/audio` закреплена на этой версии [9]. Опубликованные типы и исходник `MediaStreamTrack` подтверждают `onReceiveRtp` с `RtpPacket` и `writeRtp()` для локального media track [10] [11]. На этой границе реализован bridge: отдельный Opus decoder на источник, сборка variable-size decoded PCM в 20-мс кадры, общий stereo PCM mixer и новый Opus RTP payload на выход; у каждого output track применяется его согласованный payload type. Пять unit-тестов используют in-memory track objects; отдельный loopback-тест устанавливает четыре локальных `RTCPeerConnection` и проводит реальный RTP через ICE/DTLS/SRTP от source peer к server mixer и отдельному listener peer.
+
+Это только медиапайплайн spike, не готовый аудиосервер. Loopback выполнен на одном Node/Linux хосте с локальными ICE-путями; он не проверяет браузер, внешний NAT/TURN, публичную доступность или подключение реального Android-клиента. Пока нет RTP jitter/reorder queue, явного PLC на потерянных пакетах, сверки таймстемпов с длительностью Opus-кадра, scheduler-а 20 мс и интеграции signaling/ICE/TURN в backend. Bridge и `werift` пока не запускались на Android ARM64/Termux.
+
+[9]: https://www.npmjs.com/package/werift/v/0.29.1 "werift 0.29.1 на npm"
+[10]: https://raw.githubusercontent.com/shinyoshiaki/werift-webrtc/develop/packages/webrtc/src/media/track.ts "Исходник werift MediaStreamTrack"
+[11]: https://raw.githubusercontent.com/shinyoshiaki/werift-webrtc/develop/packages/webrtc/src/media/rtpReceiver.ts "Исходник werift RTP receiver"
+[12]: https://raw.githubusercontent.com/shinyoshiaki/werift-webrtc/develop/packages/webrtc/src/media/codec.ts "Исходники codec helpers и default Opus codec werift"
