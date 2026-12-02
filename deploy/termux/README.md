@@ -8,16 +8,18 @@
 
 ## Подготовка и запуск
 
-На Android ARM64 установите актуальный Termux из поддерживаемого источника. В Termux установите Node.js версии не ниже 22 и pnpm `11.25.0`, затем клонируйте именно серверный репозиторий `cherepokivan/Multi-source-radio`.
-
-Из корня клона выполните:
+На Android ARM64 установите актуальный Termux из поддерживаемого источника. В Termux установите Git, Node.js версии не ниже 22 и пакетный `pnpm` (например, `pkg install git nodejs-lts pnpm`). Клонируйте именно серверный репозиторий `cherepokivan/Multi-source-radio` в приватный `$HOME` Termux, не запускайте его копию из `/sdcard`:
 
 ```sh
-pnpm install --frozen-lockfile
-./deploy/termux/check-candidate.sh
+cd "$HOME"
+git clone https://github.com/cherepokivan/Multi-source-radio.git
+cd Multi-source-radio
+bash deploy/termux/check-candidate.sh
 ```
 
-Скрипт проверяет признаки настоящего Termux/Android, архитектуру Android ARM64 и Node.js `arm64` версии 22 или выше. Затем он запускает существующий полный тестовый набор проекта и TypeScript typecheck. Если одна из установленных зависимостей или тестовых инструментов не поддерживает Termux, прогон должен завершиться ошибкой; это означает, что кандидат требует исправления или замены, а не что совместимость подтверждена.
+Корень проекта закрепляет `pnpm@11.25.0`, а Termux пакетный менеджер установил на тестовом телефоне native `pnpm@12.26.0`; закреплённая upstream-версия попыталась переключиться на Android binary, которого нет. Сценарий временно задаёт `pnpm_config_pm_on_fail=ignore`, чтобы использовать установленный Termux pnpm только для этого запуска, затем запускает `pnpm install --frozen-lockfile`, все тесты и typecheck. Замок зависимостей не отключается. Официальное описание настройки: [pnpm `pmOnFail`](https://pnpm.io/settings/cli); проблема Android binary отслеживалась в [pnpm issue #14679](https://github.com/pnpm/pnpm/issues/14679).
+
+Скрипт проверяет признаки настоящего Termux/Android, архитектуру Android ARM64 и Node.js `arm64` версии 22 или выше. Он требует checkout под приватным `$HOME`: Android shared storage (`/sdcard`) может запрещать исполнение файлов и не поддерживает все файловые операции, нужные менеджеру пакетов. Вызов через `bash` не зависит от executable-флага файла. Если установка или тесты не поддерживаются текущим Termux, прогон должен завершиться ошибкой; это означает, что кандидат требует исправления или замены, а не что совместимость подтверждена.
 
 ## Граница доказательства
 

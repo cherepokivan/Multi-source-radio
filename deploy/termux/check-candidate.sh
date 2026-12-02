@@ -9,6 +9,12 @@ fail() {
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
+home_root="${HOME%/}"
+case "$repo_root" in
+  "$home_root"/*) ;;
+  *) fail "keep the checkout in Termux private HOME ($HOME), not shared /sdcard storage" ;;
+esac
+
 case "${PREFIX:-}" in
   */com.termux/files/usr) ;;
   *) fail 'run this script from a Termux shell; PREFIX does not identify Termux' ;;
@@ -34,13 +40,19 @@ node_major="${node_version%%.*}"
 [[ "$node_arch" == arm64 ]] || fail "Node.js must be arm64; process.arch reported $node_arch"
 [[ "$node_major" =~ ^[0-9]+$ && "$node_major" -ge 22 ]] || fail "Node.js >=22 is required; found $node_version"
 
-command -v pnpm >/dev/null 2>&1 || fail 'pnpm 11.25.0 is required; install dependencies before running this check'
+command -v pnpm >/dev/null 2>&1 || fail 'Termux pnpm >=12 is required; install it with pkg install pnpm'
+# The repository pins pnpm 11.25.0, which the user's Termux installation cannot download
+# as an Android binary. Use the Termux-provided pnpm for this isolated candidate run.
+export pnpm_config_pm_on_fail=ignore
 pnpm_version="$(pnpm --version)"
-[[ "$pnpm_version" == 11.25.0 ]] || fail "pnpm 11.25.0 is required; found $pnpm_version"
+pnpm_major="${pnpm_version%%.*}"
+[[ "$pnpm_major" =~ ^[0-9]+$ && "$pnpm_major" -ge 12 ]] || fail "Termux pnpm >=12 is required; found $pnpm_version"
 [[ -f pnpm-lock.yaml ]] || fail 'run this script from a checkout of the server repository'
 
 printf 'Android SDK: %s; Termux prefix: %s; Node.js: %s (%s); pnpm: %s\n' \
   "$sdk" "$PREFIX" "$node_version" "$node_arch" "$pnpm_version"
+printf '%s\n' 'Installing locked dependencies with the Termux-provided pnpm...'
+pnpm install --frozen-lockfile
 printf '%s\n' 'Running the server repository test suite...'
 pnpm test
 printf '%s\n' 'Running TypeScript typecheck...'
