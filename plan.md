@@ -29,16 +29,15 @@
 - Фаза 7: установка и фоновые сценарии Termux, затем Linux/VPS профиль, домены и безопасная конфигурация Vercel.
 - Фаза 8: интеграционная проверка совместного эфира, изоляции каналов, потери сети, восстановления и длительного Termux запуска.
 
-## Структура репозитория
+## Границы репозиториев и структура
 
-- `apps/web/` — Next.js страницы `/`, `/listen`, `/control` и браузерный аудиоклиент.
-- `apps/android/` — Kotlin/Compose приложение (позже добавляется Android Gradle-проект).
-- `services/api/` — HTTP API, WebSocket signalling/control и авторизация.
-- `services/audio/` — runtime медиа-транспорта и интеграции кодеков.
-- `packages/audio-core/` — переносимый PCM mixer без привязки к платформенному native addon.
-- `packages/protocol/` — схемы API/WS и общие типы.
-- `deploy/termux/` — скрипты и инструкции Termux; `deploy/linux/` — Linux/VPS.
-- `docs/` — архитектура, протоколы, настройка, внешние источники и операционные ограничения.
+Код проекта разделён на три отдельных репозитория:
+
+- `Multi-source-radio` — сервер. Здесь находятся `services/audio`, `packages/audio-core` и `packages/audio-codec`; сюда же добавляются HTTP API, WebSocket signalling/control, общие версионируемые контракты, `deploy/termux/`, `deploy/linux/` и серверная документация.
+- `Multi-source-radio-app` — Android-клиент на Kotlin/Jetpack Compose. Он подключается к одному и тому же backend и контракту медиапотока на Termux или Linux/VPS; не копирует сервер и не требует отдельного протокола.
+- `Multi-source-radio-site` — сайт на Vercel, включая `/listen` и полноценный `/control`. Vercel обслуживает UI и лёгкие API, но не постоянный аудиопоток.
+
+Серверный репозиторий — источник истины для контракта API и медиапотока; Android- и web-клиенты должны использовать совместимые версии, а не зависеть от локального pnpm workspace сервера. Текущий экспериментальный audio bridge не является выбранным production media server. До его переноса в общую backend-архитектуру требуется проверка в актуальном Termux на физическом Android ARM64 устройстве.
 
 ## Дизайн веб-клиента
 

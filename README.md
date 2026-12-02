@@ -1,6 +1,6 @@
-# Multi-Source Radio
+# Multi-Source Radio — сервер
 
-Многоканальная система интернет-радиосвязи: несколько Android-, браузерных и внешних аудиоисточников передают звук в центральный серверный микшер, а слушатели получают единый микс выбранного канала.
+Этот репозиторий содержит серверную часть Multi-Source Radio. Android-клиент и Vercel-сайт находятся в отдельных репозиториях и будут использовать общий версионируемый API/media contract.
 
 ## Текущий статус
 
@@ -15,6 +15,12 @@
 - Vercel используется для сайта и лёгких API, но не для постоянно работающей обработки аудио.
 - Один код Backend и общие протоколы используются на Termux и Linux/VPS.
 
-## Структура
+## Границы репозиториев
 
-В процессе создания: `apps/web`, `apps/android`, `services/api`, `services/audio`, `packages/audio-core`, `packages/protocol`, `deploy/termux`, `deploy/linux`, `docs`.
+- `Multi-source-radio` — сервер и его протоколы: `services/audio`, будущие API/signalling компоненты, переносимые audio packages и deployment-инструкции. Vercel не обслуживает постоянный аудиопоток.
+- `Multi-source-radio-app` — Android-приложение на Kotlin/Jetpack Compose; оно использует серверный API и медиа-протокол.
+- `Multi-source-radio-site` — сайт на Vercel, включая `/listen` и `/control`; он использует тот же серверный контракт и не заменяет аудиосервер.
+
+## Структура серверного репозитория
+
+Сейчас здесь находятся `services/audio`, `packages/audio-core` и `packages/audio-codec`; в `deploy/termux` добавлен только скрипт проверки кандидата, а не рабочая установка сервера. По мере реализации появятся серверные API/signalling, общие версионируемые протоколы, полноценные deployment-инструкции для Termux и Linux/VPS и эксплуатационная документация. Клиентские приложения не входят в workspace этого репозитория.
