@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OpusFrameCodec } from "@multi-source-radio/audio-codec";
 import {
   MediaStreamTrack,
@@ -30,7 +30,7 @@ async function waitUntil(predicate: () => boolean, label: string, maxWaitMs = 8_
 
 describe("OpusRtpMixer real WebRTC loopback", () => {
   it(
-    "continuously carries source RTP through the server PCM mix to a separate listener peer",
+    "carries source RTP through the server mix and recovers injected reorder and loss",
     async () => {
       const sourcePeer = new RTCPeerConnection();
       const serverInPeer = new RTCPeerConnection();
@@ -42,6 +42,7 @@ describe("OpusRtpMixer real WebRTC loopback", () => {
       let detachInput: (() => void) | undefined;
       let detachOutput: (() => void) | undefined;
       let receiveUnsubscribe: (() => void) | undefined;
+      let restoreInputImpairment: (() => void) | undefined;
       let sourceTimer: ReturnType<typeof setInterval> | undefined;
 
       try {
@@ -118,19 +119,60 @@ describe("OpusRtpMixer real WebRTC loopback", () => {
           timestamp = (timestamp + 960) >>> 0;
         };
         sendSourceFrame();
+        sendSourceFrame();
+        await waitUntil(() => bridge.getStats().jitter.bufferedPackets >= 2, "two source RTP packets at the bridge");
+        bridge.mixNextRtpPacket();
+
+        const pushToJitterBuffer = bridge.pushInputRtpPacket.bind(bridge);
+        let observedPackets = 0;
+        let delayedPacket: { sourceId: string; packet: RtpPacket } | undefined;
+        let deliberatelyDroppedPackets = 0;
+        const impairment = vi.spyOn(bridge, "pushInputRtpPacket").mockImplementation((sourceId, packet) => {
+          const packetIndex = observedPackets;
+          observedPackets += 1;
+          if (packetIndex === 0) {
+            delayedPacket = { sourceId, packet };
+            return false;
+          }
+          if (packetIndex === 1 && delayedPacket !== undefined) {
+            const laterPacketAccepted = pushToJitterBuffer(sourceId, packet);
+            const delayedPacketAccepted = pushToJitterBuffer(delayedPacket.sourceId, delayedPacket.packet);
+            delayedPacket = undefined;
+            return laterPacketAccepted && delayedPacketAccepted;
+          }
+          if (packetIndex === 2) {
+            deliberatelyDroppedPackets += 1;
+            return false;
+          }
+          return pushToJitterBuffer(sourceId, packet);
+        });
+        restoreInputImpairment = () => impairment.mockRestore();
+
         sourceTimer = setInterval(sendSourceFrame, 20);
 
         bridge.start();
+        await waitUntil(() => {
+          const jitter = bridge.getStats().jitter;
+          return jitter.reorderedPackets >= 1 && jitter.lostPackets >= 1 && jitter.concealedSamples >= 960;
+        }, "injected RTP reorder and loss to reach PLC recovery");
         await waitUntil(() => receivedPackets.length >= 5, "five listener RTP packets");
         bridge.stop();
         clearInterval(sourceTimer);
         sourceTimer = undefined;
+        restoreInputImpairment();
+        restoreInputImpairment = undefined;
 
         expect(receivedTrack?.kind).toBe("audio");
         expect(receivedPackets.length).toBeGreaterThanOrEqual(5);
         expect(receivedPackets[0]!.payload.byteLength).toBeGreaterThan(0);
         expect(bridge.getStats().schedulerRunning).toBe(false);
         expect(bridge.getStats().schedulerErrors).toBe(0);
+        expect(deliberatelyDroppedPackets).toBe(1);
+        expect(bridge.getStats().jitter).toMatchObject({
+          reorderedPackets: 1,
+          lostPackets: 1,
+          concealedSamples: 960,
+        });
         for (let index = 1; index < 5; index += 1) {
           expect((receivedPackets[index]!.header.timestamp - receivedPackets[index - 1]!.header.timestamp) >>> 0).toBe(960);
         }
@@ -138,6 +180,7 @@ describe("OpusRtpMixer real WebRTC loopback", () => {
         if (sourceTimer !== undefined) {
           clearInterval(sourceTimer);
         }
+        restoreInputImpairment?.();
         bridge.stop();
         receiveUnsubscribe?.();
         detachInput?.();
