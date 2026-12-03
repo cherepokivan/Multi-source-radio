@@ -85,6 +85,24 @@ describe("OpusRtpMixer", () => {
     expect(decoded.some((sample) => Math.abs(sample) > 0.01)).toBe(true);
   });
 
+  it("applies independent source mute and publishes a copied mixed PCM frame", async () => {
+    const mixedFrames: Float32Array[] = [];
+    const bridge = await OpusRtpMixer.create({ onMixedPcmFrame: (frame) => mixedFrames.push(frame) });
+    resources.push(() => bridge.close());
+    const incoming = makeTrack({ payloadType: 111, remote: true });
+    await bridge.attachInputTrack("sound", incoming);
+    bridge.setInputSourceOptions("sound", { muted: true });
+    incoming.applyIncomingRtp(await makeTonePacket(111, 1, 0));
+    incoming.applyIncomingRtp(await makeTonePacket(111, 2, 960));
+
+    const muted = bridge.mixNextPcmFrame();
+    expect(muted).toHaveLength(1_920);
+    expect(muted.every((sample) => sample === 0)).toBe(true);
+    expect(mixedFrames).toHaveLength(1);
+    expect(mixedFrames[0]).not.toBe(muted);
+    expect(mixedFrames[0]).toEqual(muted);
+  });
+
   it("mixes two independent incoming RTP sources into one output packet", async () => {
     const bridge = await OpusRtpMixer.create();
     resources.push(() => bridge.close());

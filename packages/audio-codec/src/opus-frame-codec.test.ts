@@ -77,6 +77,18 @@ describe("OpusFrameCodec", () => {
     }
   });
 
+  it("exposes encoder lookahead and accepts a configured bitrate", async () => {
+    const codec = await OpusFrameCodec.create({ sampleRate: 48_000, channels: 2, bitrate: 96_000 });
+    try {
+      expect(codec.getLookaheadSamples()).toBeGreaterThan(0);
+      codec.setBitrate(64_000);
+      expect(() => codec.setBitrate(5_999)).toThrow(/bitrate/);
+    } finally {
+      codec.free();
+    }
+    await expect(OpusFrameCodec.create({ bitrate: 0 })).rejects.toThrow(/bitrate/);
+  });
+
   it("rejects unexpected PCM lengths, empty packets, and use after free", async () => {
     const codec = await OpusFrameCodec.create({ sampleRate: 48_000, channels: 1 });
     expect(() => codec.encodeFloat32(new Float32Array(10))).toThrow(/Expected/);

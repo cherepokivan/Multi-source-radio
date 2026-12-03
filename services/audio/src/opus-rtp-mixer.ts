@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { OpusFrameCodec, type OpusChannels } from "@multi-source-radio/audio-codec";
-import { PcmAudioMixer } from "@multi-source-radio/audio-core";
+import { PcmAudioMixer, type SourceOptions } from "@multi-source-radio/audio-core";
 import { RtpJitterBuffer, type RtpJitterBufferOptions } from "./rtp-jitter-buffer";
 import {
   MediaStreamTrack,
@@ -25,6 +25,8 @@ export interface OpusRtpMixerOptions {
   onOutputError?: (error: unknown) => void;
   /** Called after the frame scheduler stops because a mix/encode step failed. */
   onSchedulerError?: (error: unknown) => void;
+  /** Receives a copy of each mixed PCM frame for a non-WebRTC output such as Icecast. */
+  onMixedPcmFrame?: (frame: Float32Array) => void;
   /** Bounded RTP reorder buffer settings; defaults to a 2-packet startup and 40 ms wait. */
   jitterBuffer?: RtpJitterBufferOptions;
 }
@@ -82,6 +84,7 @@ export class OpusRtpMixer {
   private readonly onInputError?: OpusRtpMixerOptions["onInputError"];
   private readonly onOutputError?: OpusRtpMixerOptions["onOutputError"];
   private readonly onSchedulerError?: OpusRtpMixerOptions["onSchedulerError"];
+  private readonly onMixedPcmFrame?: OpusRtpMixerOptions["onMixedPcmFrame"];
   private readonly jitterBufferOptions: RtpJitterBufferOptions;
   private sequenceNumber = randomInt(0, 0x1_0000);
   private timestamp = randomInt(0, 0x1_0000_0000);
@@ -99,6 +102,7 @@ export class OpusRtpMixer {
     this.onInputError = options.onInputError;
     this.onOutputError = options.onOutputError;
     this.onSchedulerError = options.onSchedulerError;
+    this.onMixedPcmFrame = options.onMixedPcmFrame;
     this.jitterBufferOptions = options.jitterBuffer ?? {};
   }
 
@@ -110,7 +114,7 @@ export class OpusRtpMixer {
   /** Register one independently decoded Opus source. */
   async addInputSource(
     sourceId: string,
-    options: { channels: OpusChannels; payloadType?: number },
+    options: { channels: OpusChannels; payloadType?: number; gain?: number; muted?: boolean },
   ): Promise<void> {
     this.assertOpen();
     if (this.inputSources.has(sourceId)) {
@@ -126,7 +130,11 @@ export class OpusRtpMixer {
     });
     try {
       this.assertOpen();
-      this.mixer.registerSource(sourceId);
+      const sourceOptions: SourceOptions = {
+        ...(options.gain === undefined ? {} : { gain: options.gain }),
+        ...(options.muted === undefined ? {} : { muted: options.muted }),
+      };
+      this.mixer.registerSource(sourceId, sourceOptions);
       const assembler = new PcmFrameAssembler(
         SAMPLES_PER_CHANNEL * options.channels,
         (frame) => this.mixer.submitFrame(sourceId, frame, OPUS_SAMPLE_RATE, options.channels),
@@ -241,8 +249,7 @@ export class OpusRtpMixer {
   /** Mix and encode one frame, then write it to each attached local track. */
   mixNextRtpPacket(): RtpPacket {
     this.assertOpen();
-    this.drainInputBuffers();
-    const pcm = this.mixer.mixNextFrame();
+    const pcm = this.mixNextPcmFrame();
     const encoded = this.outputCodec.encodeFloat32(pcm);
     const firstOutput = this.outputTracks.values().next().value;
     const packet = new RtpPacket(
@@ -272,6 +279,21 @@ export class OpusRtpMixer {
       }
     }
     return packet;
+  }
+
+  /** Apply an independent gain or mute state to one registered input source. */
+  setInputSourceOptions(sourceId: string, options: SourceOptions): void {
+    this.assertOpen();
+    this.mixer.setSourceOptions(sourceId, options);
+  }
+
+  /** Mix and return one PCM frame; a copy is also passed to the configured output sink. */
+  mixNextPcmFrame(): Float32Array {
+    this.assertOpen();
+    this.drainInputBuffers();
+    const frame = this.mixer.mixNextFrame();
+    this.onMixedPcmFrame?.(frame.slice());
+    return frame;
   }
 
   /** Start emitting one mixed Opus RTP frame on a drift-aware 20 ms cadence. */

@@ -9,6 +9,7 @@ export type OpusChannels = 1 | 2;
 export interface OpusFrameCodecOptions {
   sampleRate?: OpusSampleRate;
   channels?: OpusChannels;
+  bitrate?: number;
 }
 
 /**
@@ -36,8 +37,14 @@ export class OpusFrameCodec {
   static async create(options: OpusFrameCodecOptions = {}): Promise<OpusFrameCodec> {
     const sampleRate = options.sampleRate ?? 48_000;
     const channels = options.channels ?? 1;
+    if (options.bitrate !== undefined && (!Number.isInteger(options.bitrate) || options.bitrate < 6_000 || options.bitrate > 510_000)) {
+      throw new RangeError("bitrate must be an integer between 6000 and 510000 bits per second");
+    }
     const encoder = await createEncoder({ sampleRate, channels });
     try {
+      if (options.bitrate !== undefined) {
+        encoder.setBitrate(options.bitrate);
+      }
       const decoder = await createDecoder({ sampleRate, channels });
       return new OpusFrameCodec(encoder, decoder);
     } catch (error) {
@@ -63,6 +70,20 @@ export class OpusFrameCodec {
       pcm[index] = Math.round(limited * 32_767);
     }
     return this.encoder.encode(pcm, { frameSize });
+  }
+
+  /** Encoder delay in samples per channel, for container metadata such as OpusHead. */
+  getLookaheadSamples(): number {
+    this.assertOpen();
+    return this.encoder.getLookahead();
+  }
+
+  setBitrate(bitrate: number): void {
+    this.assertOpen();
+    if (!Number.isInteger(bitrate) || bitrate < 6_000 || bitrate > 510_000) {
+      throw new RangeError("bitrate must be an integer between 6000 and 510000 bits per second");
+    }
+    this.encoder.setBitrate(bitrate);
   }
 
   /** Decode one raw Opus packet to interleaved Float32 PCM. */
