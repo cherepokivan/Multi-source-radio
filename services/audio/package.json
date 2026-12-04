@@ -14,6 +14,10 @@
   "dependencies": {
     "@multi-source-radio/audio-codec": "workspace:*",
     "@multi-source-radio/audio-core": "workspace:*",
-    "werift": "0.29.1"
+    "werift": "0.29.1",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
   }
 }

@@ -4,3 +4,4 @@ export * from "./icecast-source-client";
 export * from "./icecast-opus-output";
 export * from "./audio-channel-runtime";
 export * from "./audio-channel-registry";
+export * from "./audio-backend-server";

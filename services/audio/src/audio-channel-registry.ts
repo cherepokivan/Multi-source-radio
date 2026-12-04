@@ -121,6 +121,20 @@ export class AudioChannelRegistry {
     return [...this.channels.keys()];
   }
 
+  /** Validate a token without consuming it; intended for a signaling handshake before SDP arrives. */
+  inspectSourceToken(token: string): IssueSourceTokenRequest | undefined {
+    if (this.closed || !token || token.length > 256) return undefined;
+    this.pruneExpiredTokens();
+    const record = this.tokens.get(hashToken(token));
+    if (!record || record.expiresAtMs <= this.now()) return undefined;
+    return {
+      channelId: record.channelId,
+      sourceId: record.sourceId,
+      name: record.name,
+      type: record.type,
+    };
+  }
+
   issueSourceToken(request: IssueSourceTokenRequest, ttlMs?: number): IssuedSourceToken {
     this.assertOpen();
     this.pruneExpiredTokens();

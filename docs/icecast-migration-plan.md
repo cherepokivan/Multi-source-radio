@@ -1,10 +1,10 @@
 # План миграции на серверный микс и Icecast
 
-Дата: 3 декабря 2026 года. Это рабочий план по фактическому состоянию отдельных репозиториев; пункты не считаются выполненными до тестов соответствующего слоя.
+Дата обновления: 4 декабря 2026 года. Это рабочий план по фактическому состоянию отдельных репозиториев; пункты не считаются выполненными до тестов соответствующего слоя.
 
 ## Что уже есть и что сохраняем
 
-В `Multi-source-radio` уже есть PCM mixer с очередями источников, отдельным gain/mute, mono/stereo-конверсией, ограничением пиков и тестами. Также есть экспериментальный WebRTC/RTP→Opus→PCM→mix→Opus/RTP bridge. Он сохраняется как транспортный spike и совместимый код для последующей миграции; он не является готовым backend. В нём пока нет channel manager, signalling, авторизации, reconnect, API или Icecast output.
+В `Multi-source-radio` уже есть PCM mixer с очередями источников, отдельным gain/mute, mono/stereo-конверсией, ограничением пиков и тестами. Экспериментальный `OpusRtpMixer` сохраняется как transport bridge. Добавлены `AudioChannelRuntime`, Ogg Opus/Icecast publisher и `AudioChannelRegistry`. Сверху реализован `AudioBackendServer`: ограниченный HTTP API v1 для trusted admin и WebSocket signaling v1 для короткоживущих одноразовых source tokens; завершённый SDP offer/answer создаёт отдельную WebRTC peer connection и подключает одну Opus audio track в mixer выбранного канала. На Linux sandbox прошёл интеграционный путь «admin token issuance → WebSocket token auth → реальный werift SDP/ICE/DTLS/SRTP media → реальный channel runtime/mixer → Ogg Opus bytes в mock Icecast source». Это ещё экспериментальный backend, не Internet-ready service.
 
 В `Multi-source-radio-app` работает существующая отправка микрофона прямо в Icecast. В актуальном коде приложения нет Soundboard, PTT или регулировки громкости. Нельзя выдавать эти функции за существующие или добавлять кнопки, не подключённые к реальной передаче. Приложение не должно выполнять сведение: в целевой архитектуре микрофон и каждый звук отправляются независимыми источниками серверу.
 
@@ -21,7 +21,7 @@ Android, браузер и ingest внешних программ отправл
 ## Порядок реализации
 
 1. Добавить изолированный Ogg Opus/Icecast source-output adapter и подключить его к уже существующему смешанному PCM-кадру. Сначала unit-тестировать Ogg pages и source protocol, затем интегрировать с локальным Icecast на Linux. Одна активная source connection и один mountpoint принадлежат одному каналу. Не менять существующие клиентские режимы до тестов.
-2. Обернуть mixer и publisher в независимый runtime на канал; добавить source metadata, gain/mute API, ограничение числа источников и корректную очистку. Реализовать backend API и WebSocket signalling/control вместе с короткоживущими отзываемыми source tokens. Не передавать Icecast secret клиентам.
+2. `[~]` Обернуть mixer и publisher в независимый runtime; добавить metadata и gain/mute controls; реализовать versioned HTTP API и WebSocket signalling/control с короткоживущими отзываемыми source tokens. Текущий internal API и contract находятся в `services/audio/src/audio-backend-server.ts` и `docs/audio-backend-api-v1.md`. Server API tests подтверждают bearer auth, Origin allowlist, токен revoke/expiry, WebRTC source lifecycle и проход media в Icecast publisher. Остались user/account auth, permissions/persistence, TURN provisioning, trickle ICE/reconnect, production deployment/limits и browser/Android/external network tests. Icecast secret остаётся в server channel config.
 3. Определить и зафиксировать версионируемый API/media contract. Подключать Android и web к нему только после серверного loopback. Реализовать PTT как включение/выключение передачи микрофонного source; Soundboard — отдельный source на каждый одновременно играющий звук, а не локальный микс.
 4. Добавить отдельный OBS/external ingest bridge, затем сайт `/listen` и полноценный `/control` в `Multi-source-radio-site`.
 5. Добавить реальный deploy/lifecycle и сравнить Linux/VPS с Termux ARM64 на физическом устройстве. Предыдущий Termux-прогон подтверждает только выполнение исходного экспериментального media-path и его тестов; он не подтверждает Icecast в Termux, production backend или client interop.
