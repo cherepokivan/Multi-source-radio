@@ -62,4 +62,8 @@ The client is responsible for configuring compatible STUN/TURN servers on its We
 
 A PTT client must capture audio only during the user's hold gesture and ensure that release, app focus loss, signaling loss, or explicit stop disables/stops microphone capture. Each simultaneous Soundboard sound must use its own source ID and WebRTC source token; do not combine microphone and sounds in a client mixer. Gain controls applied through the admin API are server-side source controls, not client-side mix controls.
 
+## Self-hosted Icecast runtime
+
+The repository includes a runnable backend entrypoint and Linux systemd example for a separately installed Icecast 2 daemon; the backend publishes each channel's completed server-side mix to a local Icecast mount. The deployment guide is [`deploy/icecast/README.md`](../deploy/icecast/README.md). `deploy/icecast/test-local-icecast.sh` has passed against Ubuntu Icecast 2.4.4 with two WebRTC sources and a real listener. This is a local Linux loopback result, not evidence of browser/Android interoperability, public TLS/firewall/NAT/TURN, production load, or Termux Icecast support.
+
 V1 does not implement user registration, user sessions, public/private channel policy, per-user management roles, channel CRUD, persistence, automatic source reconnection, per-source heartbeat/activity metering, TURN credential issuance, trickle ICE, listener control, or OBS ingest. It is not yet a production Internet-facing backend. The existing output path is experimental Ogg Opus over Icecast `SOURCE`; transport TLS and Icecast-version compatibility must be configured/tested independently.

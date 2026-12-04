@@ -1,0 +1,25 @@
+[Unit]
+Description=Multi-source Radio audio mixer backend
+Wants=network-online.target
+After=network-online.target icecast2.service
+Requires=icecast2.service
+
+[Service]
+Type=simple
+User=radio
+Group=radio
+WorkingDirectory=/opt/multi-source-radio
+EnvironmentFile=/etc/multi-source-radio/stack.env
+Environment=MSR_AUDIO_CONFIG_FILE=/etc/multi-source-radio/audio-server.json
+ExecStart=/opt/multi-source-radio/services/audio/node_modules/.bin/tsx /opt/multi-source-radio/services/audio/src/server-main.ts
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

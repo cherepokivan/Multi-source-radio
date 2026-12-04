@@ -7,13 +7,16 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "start": "tsx src/server-main.ts",
     "test": "vitest run",
+    "test:icecast:live": "vitest run src/icecast-self-hosted.integration.test.ts",
     "test:e2e": "vitest run src/opus-rtp-mixer.e2e.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@multi-source-radio/audio-codec": "workspace:*",
     "@multi-source-radio/audio-core": "workspace:*",
+    "tsx": "^4.23.15",
     "werift": "0.29.1",
     "ws": "^8.23.1"
   },
