@@ -4,9 +4,9 @@
 
 ## Текущий статус
 
-Реализованы PCM mixer core, raw Opus WASM кодек и экспериментальный `services/audio` bridge. Он декодирует входящий Opus RTP, упорядочивает пакеты в ограниченном per-source jitter buffer, восстанавливает пропущенное аудио через Opus PLC по RTP timestamp, собирает 20-мс PCM-кадры и отправляет общий Opus RTP слушателям; `start()`/`stop()` управляют планировщиком без catch-up bursts. Реальные ICE/DTLS/SRTP loopback-тесты проверяют reorder/loss recovery на входе bridge и сведение двух независимых источников в один listener-кадр. 2 декабря 2026 года полный candidate check впервые прошёл на физическом Android ARM64/Termux: Android SDK 37, Node.js 26.4.0 arm64, pnpm 12.26.0, установка frozen dependencies, 33 теста и TypeScript typecheck. Это подтверждает запуск экспериментального media path и тестового toolchain на устройстве, но не готовность production server. Инъекция потерь не эмулирует сетевую потерю. Не проверены браузер, внешний интернет/NAT/TURN, длительная нагрузка, FEC/адаптивный jitter, reconnects, полный signaling/backend и реальный Android-клиент.
+Реализованы PCM mixer core, raw Opus WASM кодек и `services/audio` backend v1: он принимает независимые WebRTC источники, сводит их на сервере и публикует общий Ogg Opus поток на собственный Icecast mount. Linux live-тест подтверждён на Icecast 2.4.4. Добавлен Termux installer, который устанавливает Termux Icecast, запускает существующие тесты и проверяет реальную публикацию/listener перед стартом. Текущий код installer ещё не запускался на физическом Android; наличие пакета Icecast 2.5.0-1 в официальном индексе Termux не является подтверждением совместимости. Не проверены браузер/Android-клиент end-to-end, внешний интернет/NAT/TURN, длительная нагрузка, FEC/адаптивный jitter и автоматическое восстановление.
 
-Termux-проверка на физическом Android ARM64 прошла для текущего экспериментального media path, но здесь ещё нет полноценного backend/audio server. Поэтому это не подтверждение готовности системы для эксплуатации и не основание запускать bridge как самостоятельный сервер. См. [план реализации](plan.md), [критерии готовности](TODO.md) и [границы Termux-проверки](deploy/termux/README.md).
+Предыдущий физический Termux прогон подтвердил только Node/media-path тесты и не покрывал новый self-hosted production entrypoint с Icecast. Для установки и пробного запуска используйте [инструкцию Termux](deploy/termux/README.md); до успешного прохождения её live-проверки на телефоне не считайте Icecast/Termux совместимость подтверждённой. См. [план реализации](plan.md) и [критерии готовности](TODO.md).
 
 ## Цель
 
@@ -23,4 +23,4 @@ Termux-проверка на физическом Android ARM64 прошла д�
 
 ## Структура серверного репозитория
 
-Сейчас здесь находятся `services/audio`, `packages/audio-core` и `packages/audio-codec`; в `deploy/termux` добавлен только скрипт проверки кандидата, а не рабочая установка сервера. По мере реализации появятся серверные API/signalling, общие версионируемые протоколы, полноценные deployment-инструкции для Termux и Linux/VPS и эксплуатационная документация. Клиентские приложения не входят в workspace этого репозитория.
+В репозитории находятся `services/audio`, `packages/audio-core`, `packages/audio-codec`, Linux/Icecast deployment и candidate Termux installer с командами установки и управления. Termux scripts сохраняют backend API на loopback, а listener port привязывают к loopback и текущему LAN IPv4; успешный запуск на физическом Android всё ещё требует проверки. Клиентские приложения не входят в workspace этого репозитория.

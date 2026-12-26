@@ -2,7 +2,16 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-ICECAST_BIN="${ICECAST_BIN:-icecast2}"
+if [[ -z "${ICECAST_BIN:-}" ]]; then
+  if command -v icecast2 >/dev/null 2>&1; then
+    ICECAST_BIN=icecast2
+  elif command -v icecast >/dev/null 2>&1; then
+    ICECAST_BIN=icecast
+  else
+    echo "Icecast binary not found (looked for icecast2 and icecast)" >&2
+    exit 2
+  fi
+fi
 command -v "$ICECAST_BIN" >/dev/null 2>&1 || { echo "Icecast binary not found: $ICECAST_BIN" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 2; }
 
@@ -27,31 +36,42 @@ export ICECAST_SOURCE_PASSWORD="$(python3 -c 'import secrets; print(secrets.toke
 export ICECAST_ADMIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(36))')"
 export ICECAST_RELAY_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(36))')"
 export ICECAST_BIND_ADDRESS=127.0.0.1
+export ICECAST_LAN_BIND_ADDRESS="${ICECAST_LAN_BIND_ADDRESS:-}"
 export ICECAST_HOSTNAME=localhost
 export ICECAST_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 export ICECAST_LOG_DIR="$TEST_DIR/logs"
-mkdir -m 700 "$ICECAST_LOG_DIR"
+export ICECAST_BASE_DIR="$TEST_DIR/icecast-base"
+export ICECAST_WEB_ROOT="$ICECAST_BASE_DIR/web"
+export ICECAST_ADMIN_ROOT="$ICECAST_BASE_DIR/admin"
+mkdir -m 700 -p "$ICECAST_LOG_DIR" "$ICECAST_WEB_ROOT" "$ICECAST_ADMIN_ROOT"
 python3 "$ROOT_DIR/deploy/icecast/render-config.py" "$TEST_DIR/icecast.xml"
 
 "$ICECAST_BIN" -c "$TEST_DIR/icecast.xml" >"$TEST_DIR/icecast.stdout.log" 2>&1 &
 ICECAST_PID=$!
-if ! python3 - "$ICECAST_PORT" "$ICECAST_PID" <<'PY'
+if ! python3 - "$ICECAST_PORT" "$ICECAST_PID" "$ICECAST_LAN_BIND_ADDRESS" <<'PY'
 import os
 import socket
 import sys
 import time
-port, pid = int(sys.argv[1]), int(sys.argv[2])
+port, pid, lan_address = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+hosts = ["127.0.0.1"] + ([lan_address] if lan_address else [])
 deadline = time.monotonic() + 15
+pending = set(hosts)
 while time.monotonic() < deadline:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-            raise SystemExit(0)
-    except OSError:
+    for host in list(pending):
         try:
-            os.kill(pid, 0)
+            with socket.create_connection((host, port), timeout=0.25):
+                pending.remove(host)
         except OSError:
-            break
-        time.sleep(0.1)
+            pass
+    if not pending:
+        raise SystemExit(0)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        break
+    time.sleep(0.1)
+print("Icecast failed to listen on: " + ", ".join(sorted(pending)), file=sys.stderr)
 raise SystemExit(1)
 PY
 then
@@ -107,19 +127,20 @@ then
   cat "$TEST_DIR/audio-backend.log" >&2
   exit 1
 fi
-python3 - "$ICECAST_PORT" <<'PY'
+LISTENER_HOST="${ICECAST_LAN_BIND_ADDRESS:-127.0.0.1}"
+python3 - "$ICECAST_PORT" "$LISTENER_HOST" <<'PY'
 import sys
 import time
 import urllib.request
-port = int(sys.argv[1])
+port, host = int(sys.argv[1]), sys.argv[2]
 deadline = time.monotonic() + 10
 while time.monotonic() < deadline:
     try:
-        response = urllib.request.urlopen(f"http://127.0.0.1:{port}/entrypoint-smoke.opus", timeout=2)
+        response = urllib.request.urlopen(f"http://{host}:{port}/entrypoint-smoke.opus", timeout=2)
         if response.status != 200 or response.read(4) != b"OggS":
             raise SystemExit("Entry point listener did not return an Ogg stream")
         response.close()
-        print("Production backend entrypoint published an Ogg stream served by local Icecast.")
+        print(f"Production backend entrypoint published an Ogg stream, readable through Icecast listener {host}:{port}.")
         raise SystemExit(0)
     except Exception:
         time.sleep(0.1)

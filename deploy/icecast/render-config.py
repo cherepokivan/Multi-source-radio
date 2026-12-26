@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Render a private Icecast 2 configuration from environment variables."""
 import os
+import ipaddress
 import pathlib
 import sys
 from xml.sax.saxutils import escape
@@ -68,9 +69,19 @@ def main() -> None:
     elif len(relay_password) < 32:
         raise SystemExit("ICECAST_RELAY_PASSWORD must contain at least 32 characters")
 
-    bind_address = text("ICECAST_BIND_ADDRESS", "127.0.0.1")
-    if any(ch in bind_address for ch in "\r\n\x00"):
-        raise SystemExit("ICECAST_BIND_ADDRESS contains an invalid character")
+    bind_addresses = [text("ICECAST_BIND_ADDRESS", "127.0.0.1").strip()]
+    lan_bind_address = text("ICECAST_LAN_BIND_ADDRESS", "").strip()
+    if lan_bind_address:
+        bind_addresses.append(lan_bind_address)
+    if any(not address or any(ch in address for ch in "\r\n\x00") for address in bind_addresses):
+        raise SystemExit("Icecast bind addresses contain an invalid value")
+    if len(set(bind_addresses)) != len(bind_addresses):
+        raise SystemExit("Icecast bind addresses must be unique")
+    for address in bind_addresses:
+        try:
+            ipaddress.ip_address(address)
+        except ValueError:
+            raise SystemExit(f"Icecast bind address must be an IP literal: {address}") from None
     port = integer("ICECAST_PORT", 8000, 1, 65535)
     max_clients = integer("ICECAST_MAX_CLIENTS", 1000, 1, 100000)
     max_sources = integer("ICECAST_MAX_SOURCES", 64, 1, 10000)
@@ -90,6 +101,10 @@ def main() -> None:
             raise SystemExit(f"{name} directory does not exist: {path}")
     if not os.access(log_dir, os.W_OK):
         raise SystemExit(f"ICECAST_LOG_DIR is not writable by the current user: {log_dir}")
+    listen_sockets = "\n".join(
+        f"  <listen-socket>\n    <port>{port}</port>\n    <bind-address>{xml(address)}</bind-address>\n  </listen-socket>"
+        for address in bind_addresses
+    )
 
     config = f'''<?xml version="1.0" encoding="UTF-8"?>
 <icecast>
@@ -111,10 +126,7 @@ def main() -> None:
     <admin-password>{xml(admin_password)}</admin-password>
   </authentication>
   <hostname>{xml(hostname)}</hostname>
-  <listen-socket>
-    <port>{port}</port>
-    <bind-address>{xml(bind_address)}</bind-address>
-  </listen-socket>
+{listen_sockets}
   <fileserve>1</fileserve>
   <paths>
     <basedir>{xml(str(base_dir))}</basedir>
